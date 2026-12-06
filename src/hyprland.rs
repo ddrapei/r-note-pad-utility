@@ -65,10 +65,18 @@ pub fn set_tablet_mapping(mapping: Option<&Mapping>) -> io::Result<()> {
              active_area_position = {{ {:.2}, {:.2} }}, active_area_size = {{ {:.2}, {:.2} }} }} }} }})",
             r.x, r.y, r.w, r.h, a.x, a.y, a.w, a.h
         ),
-        None => "hl.config({ input = { tablet = { absolute_region_position = false, \
-                 region_position = { 0, 0 }, region_size = { 0, 0 }, \
-                 active_area_position = { 0, 0 }, active_area_size = { 0, 0 } } } })"
-            .to_owned(),
+        // Hyprland 0.57 refuses region_size { 0, 0 } (its own default, which
+        // means the whole desktop), so name the whole desktop instead: the box
+        // around every monitor. The whole tablet area maps onto it.
+        None => {
+            let d = desktop_rect(&monitors()?)?;
+            format!(
+                "hl.config({{ input = {{ tablet = {{ absolute_region_position = true, \
+                 region_position = {{ {}, {} }}, region_size = {{ {}, {} }}, \
+                 active_area_position = {{ 0, 0 }}, active_area_size = {{ 0, 0 }} }} }} }})",
+                d.x, d.y, d.w, d.h
+            )
+        }
     };
     match eval(&lua)?.trim() {
         "ok" => Ok(()),
@@ -119,6 +127,9 @@ impl Client {
 
 #[derive(Deserialize)]
 pub struct WorkspaceRef {
+    /// 0 for none. Hyprland 0.57 leaves the id out of a monitor's
+    /// specialWorkspace when no special workspace is shown there.
+    #[serde(default)]
     pub id: i64,
 }
 
@@ -162,6 +173,25 @@ pub fn clients() -> io::Result<Vec<Client>> {
 
 pub fn monitors() -> io::Result<Vec<Monitor>> {
     json(&request("j/monitors")?)
+}
+
+/// The smallest box around every monitor, in layout coordinates.
+pub fn desktop_rect(monitors: &[Monitor]) -> io::Result<Rect<i32>> {
+    let rects: Vec<Rect<i32>> = monitors.iter().map(Monitor::rect).collect();
+    let (Some(x), Some(y), Some(right), Some(bottom)) = (
+        rects.iter().map(|r| r.x).min(),
+        rects.iter().map(|r| r.y).min(),
+        rects.iter().map(|r| r.x + r.w).max(),
+        rects.iter().map(|r| r.y + r.h).max(),
+    ) else {
+        return Err(io::Error::other("no monitors"));
+    };
+    Ok(Rect {
+        x,
+        y,
+        w: right - x,
+        h: bottom - y,
+    })
 }
 
 fn json<T: DeserializeOwned>(text: &str) -> io::Result<T> {
@@ -272,6 +302,34 @@ mod tests {
     fn running_hyprland_lists_windows_and_monitors() {
         assert!(!monitors().unwrap().is_empty());
         clients().unwrap();
+    }
+
+    /// Maps the tablet onto the whole desktop, as when Rnote is not on screen.
+    #[test]
+    #[ignore = "needs a running Hyprland"]
+    fn running_hyprland_accepts_the_desktop_mapping() {
+        set_tablet_mapping(None).unwrap();
+    }
+
+    #[test]
+    fn desktop_rect_spans_every_monitor() {
+        // The desk: laptop, middle 4K, right 4K portrait, all at scale 2. The
+        // laptop's specialWorkspace is written the way Hyprland 0.57 sends it
+        // when none is shown: without an id.
+        let monitors: Vec<Monitor> = json(
+            r#"[
+              {"id":0,"activeWorkspace":{"id":1},"specialWorkspace":{"address":"","type":"","name":""},
+               "x":323,"y":664,"width":1920,"height":1200,"scale":2.0,"transform":0},
+              {"id":1,"activeWorkspace":{"id":11},"specialWorkspace":{"id":0},
+               "x":1283,"y":237,"width":3840,"height":2160,"scale":2.0,"transform":0},
+              {"id":2,"activeWorkspace":{"id":21},"specialWorkspace":{"id":0},
+               "x":3203,"y":-20,"width":3840,"height":2160,"scale":2.0,"transform":3}
+            ]"#,
+        )
+        .unwrap();
+        let d = desktop_rect(&monitors).unwrap();
+        assert_eq!((d.x, d.y, d.w, d.h), (323, -20, 3960, 1920));
+        assert!(desktop_rect(&[]).is_err());
     }
 
     #[test]

@@ -203,8 +203,9 @@ pub fn watch_hyprland(follower: Arc<Mutex<Follower>>) {
                     // Also fires when the focused window's title changes;
                     // only a different window can have scrolled the layout.
                     "activewindowv2" => data != std::mem::replace(&mut focused, data.clone()),
-                    // A reload resets the tablet options to the config's.
-                    "configreloaded" => {
+                    // A reload resets the tablet options to the config's, and
+                    // a monitor coming or going changes the whole-desktop box.
+                    "configreloaded" | "monitoraddedv2" | "monitorremovedv2" => {
                         follower.lock().unwrap().applied = None;
                         true
                     }
